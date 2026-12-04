@@ -1,0 +1,77 @@
+name: release
+
+# Builds the osdrive binary for both Linux architectures and attaches them to a
+# GitHub Release. Trigger by pushing a tag: `git tag v0.1.0 && git push origin v0.1.0`.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.asset }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: osdrive-linux-x86_64
+          - os: ubuntu-24.04-arm
+            asset: osdrive-linux-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # gpui links xkbcommon/wayland/x11/vulkan/fontconfig; zed's own script/linux
+      # lists the same set. Keep this in sync with the README "Build" section.
+      - name: Install gpui system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake clang lld pkg-config libssl-dev \
+            libasound2-dev libfontconfig1-dev libfreetype-dev libvulkan-dev libvulkan1 \
+            libxkbcommon-dev libxkbcommon-x11-dev libxkbfile-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libxinerama-dev libxext-dev \
+            libxfixes-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libgbm-dev libseat-dev \
+            libgit2-dev libglib2.0-dev libva-dev libzstd-dev libsqlite3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          bin=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys;m=json.load(sys.stdin);print([t["name"] for t in m["packages"][0]["targets"] if "bin" in t["kind"]][0])')
+          mkdir -p dist
+          cp "target/release/$bin" dist/osdrive
+          strip dist/osdrive || true
+          chmod +x dist/osdrive
+          ./dist/osdrive --version > dist/VERSION.txt 2>&1 || echo "no --version flag yet" > dist/VERSION.txt
+          tar -C dist -czf "${{ matrix.asset }}.tar.gz" osdrive VERSION.txt
+          ( cd dist && sha256sum osdrive > "${{ matrix.asset }}.sha256" )
+          mv dist/"${{ matrix.asset }}.sha256" .
+          ls -l "${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}.sha256"
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ matrix.asset }}.tar.gz
+            ${{ matrix.asset }}.sha256
+          generate_release_notes: true
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}.tar.gz
+            ${{ matrix.asset }}.sha256
