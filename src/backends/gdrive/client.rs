@@ -1,6 +1,6 @@
 //! Drive REST v3 calls (list, get, download, resumable upload). Plan §1 `backends/gdrive/client.rs`.
 use super::mapper::{DriveFile, to_remote_file};
-use crate::provider::{ItemId, ProviderError, RemoteFile};
+use crate::provider::{ChangeEvent, ChangePage, ItemId, ProviderError, RemoteFile};
 use crate::transfer::retry::{parse_retry_after, should_retry, wait_for};
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{CONTENT_RANGE, IF_MATCH, LOCATION, RANGE, RETRY_AFTER};
@@ -23,11 +23,33 @@ const CHUNK_SIZE: u64 = 8 * 1024 * 1024;
 // whole accounts. Upgrade path: follow `nextPageToken` when the list UI needs >1000 children.
 const FILE_FIELDS: &str = "id,name,mimeType,parents,trashed,size,createdTime,modifiedTime,sha256Checksum,md5Checksum,version,capabilities(canDownload,canDelete,canTrash,canAddChildren)";
 const LIST_FIELDS: &str = "nextPageToken,files(id,name,mimeType,parents,trashed,size,createdTime,modifiedTime,sha256Checksum,md5Checksum,version,capabilities(canDownload,canDelete,canTrash,canAddChildren))";
+const CHANGE_FIELDS: &str = "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file(id,name,mimeType,parents,trashed,size,createdTime,modifiedTime,sha256Checksum,md5Checksum,version,capabilities(canDownload,canDelete,canTrash,canAddChildren)))";
 
 #[derive(Deserialize)]
 struct ListResponse {
     #[serde(default)]
     files: Vec<DriveFile>,
+}
+
+#[derive(Deserialize)]
+struct ChangeListResponse {
+    #[serde(default)]
+    changes: Vec<ChangeEntry>,
+    next_page_token: Option<String>,
+    new_start_page_token: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ChangeEntry {
+    removed: Option<bool>,
+    file_id: Option<String>,
+    file: Option<DriveFile>,
+}
+
+#[derive(Deserialize)]
+struct StartPageToken {
+    start_page_token: String,
 }
 
 /// Outcome of one resumable `PUT`.
@@ -81,6 +103,143 @@ impl DriveClient {
         let dto: DriveFile =
             resp.json().map_err(|e| ProviderError::Backend { status: None, message: e.to_string() })?;
         to_remote_file(dto)
+    }
+
+    /// `files.list?q = name contains '<term>' and trashed = false` (plan §2.3 `search`).
+    pub fn search(&self, query: &str) -> Result<Vec<RemoteFile>, ProviderError> {
+        let term = query.replace('\\', "\\\\").replace('\'', "\\'");
+        let q = format!("name contains '{term}' and trashed = false");
+        let resp = self
+            .http
+            .get(format!("{API}/files"))
+            .bearer_auth(&self.access_token)
+            .query(&[
+                ("q", q.as_str()),
+                ("fields", LIST_FIELDS),
+                ("pageSize", "100"),
+                ("orderBy", "folder,name"),
+            ])
+            .send()
+            .map_err(|e| ProviderError::Network(e.to_string()))?;
+        let resp = check_status(resp)?;
+        let body: ListResponse =
+            resp.json().map_err(|e| ProviderError::Backend { status: None, message: e.to_string() })?;
+        body.files.into_iter().map(to_remote_file).collect()
+    }
+
+    /// `files.delete` (permanent) or `files.update?addParents=trash` (soft), per plan §2.3.
+    pub fn delete_file(&self, id: &ItemId, permanent: bool) -> Result<(), ProviderError> {
+        let resp = if permanent {
+            self.http
+                .delete(format!("{API}/files/{}", id.0))
+                .bearer_auth(&self.access_token)
+                .send()
+                .map_err(|e| ProviderError::Network(e.to_string()))?
+        } else {
+            self.http
+                .patch(format!("{API}/files/{}", id.0))
+                .bearer_auth(&self.access_token)
+                .query(&[("addParents", "trash")])
+                .body(Vec::new())
+                .send()
+                .map_err(|e| ProviderError::Network(e.to_string()))?
+        };
+        let resp = check_status(resp)?;
+        // Drain the body so the connection can be reused.
+        let _ = resp.text().map_err(|e| ProviderError::Network(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Drive `changes.list`. A `None` cursor bootstraps from the current head
+    /// (`changes/startPageToken`) and returns no changes — the next poll carries the deltas.
+    pub fn list_changes(&self, cursor: Option<&str>) -> Result<ChangePage, ProviderError> {
+        let Some(cursor) = cursor else {
+            return Ok(ChangePage {
+                changes: Vec::new(),
+                next_cursor: self.start_page_token()?,
+                has_more: false,
+            });
+        };
+        let mut attempt = 0u32;
+        loop {
+            let resp = match self
+                .http
+                .get(format!("{API}/changes"))
+                .bearer_auth(&self.access_token)
+                .query(&[
+                    ("pageToken", cursor),
+                    ("pageSize", "100"),
+                    ("includeItemsFromAllChanges", "true"),
+                    ("includeRemoved", "true"),
+                    ("spaces", "drive"),
+                    ("fields", CHANGE_FIELDS),
+                ])
+                .send()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = ProviderError::Network(e.to_string());
+                    if !should_retry(&err, attempt) {
+                        return Err(err);
+                    }
+                    std::thread::sleep(wait_for(attempt, None, jitter));
+                    attempt += 1;
+                    continue;
+                }
+            };
+            // 410 Gone: the cursor expired; the caller must re-list from the root.
+            if resp.status().as_u16() == 410 {
+                return Ok(ChangePage {
+                    changes: vec![ChangeEvent::ResetRequired],
+                    next_cursor: String::new(),
+                    has_more: false,
+                });
+            }
+            let resp = check_status(resp)?;
+            let page: ChangeListResponse =
+                resp.json().map_err(|e| ProviderError::Backend { status: None, message: e.to_string() })?;
+            let mut changes = Vec::new();
+            for entry in &page.changes {
+                match (&entry.file, entry.removed.unwrap_or(false)) {
+                    (_, true) | (None, _) => {
+                        let id = entry
+                            .file
+                            .as_ref()
+                            .map(|f| ItemId(f.id.clone()))
+                            .or_else(|| entry.file_id.clone().map(ItemId));
+                        if let Some(id) = id {
+                            changes.push(ChangeEvent::Remove(id));
+                        }
+                    }
+                    (Some(f), false) => match to_remote_file(f.clone()) {
+                        Ok(item) => changes.push(ChangeEvent::Upsert(item)),
+                        // A file without an id cannot be indexed; skip it, don't abort the page.
+                        Err(_) => {}
+                    },
+                }
+            }
+            let has_more = page.next_page_token.is_some();
+            let next_cursor = page
+                .next_page_token
+                .or(page.new_start_page_token)
+                .unwrap_or_default();
+            return Ok(ChangePage { changes, next_cursor, has_more });
+        }
+    }
+
+    /// `changes/startPageToken` — the cursor a first `poll_changes` should be given.
+    fn start_page_token(&self) -> Result<String, ProviderError> {
+        let resp = self
+            .http
+            .get(format!("{API}/changes/startPageToken"))
+            .bearer_auth(&self.access_token)
+            .query(&[("spaces", "drive")])
+            .send()
+            .map_err(|e| ProviderError::Network(e.to_string()))?;
+        let resp = check_status(resp)?;
+        let token: StartPageToken =
+            resp.json().map_err(|e| ProviderError::Backend { status: None, message: e.to_string() })?;
+        Ok(token.start_page_token)
     }
 
     /// `files.get?alt=media` streamed to `dest`; returns the final byte count.

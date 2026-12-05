@@ -59,3 +59,19 @@ pub enum AuthStatus {
     SignedIn,
     NeedsReauth,
 }
+
+/// One page of `Provider::poll_changes` deltas (plan §2.1 `ChangePage`).
+#[derive(Debug, Clone)]
+pub struct ChangePage {
+    pub changes: Vec<ChangeEvent>,
+    pub next_cursor: String,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ChangeEvent {
+    Upsert(RemoteFile),
+    Remove(ItemId),
+    /// Cursor expired; the caller must re-list from the root.
+    ResetRequired,
+}
