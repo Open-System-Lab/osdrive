@@ -3,7 +3,7 @@ use super::mapper::{DriveFile, to_remote_file};
 use crate::provider::{ItemId, ProviderError, RemoteFile};
 use crate::transfer::retry::{parse_retry_after, should_retry, wait_for};
 use reqwest::blocking::{Client, Response};
-use reqwest::header::{CONTENT_RANGE, ETAG, IF_MATCH, LOCATION, RANGE, RETRY_AFTER};
+use reqwest::header::{CONTENT_RANGE, IF_MATCH, LOCATION, RANGE, RETRY_AFTER};
 use serde::Deserialize;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -101,9 +101,18 @@ impl DriveClient {
         if size.is_some_and(|s| offset > s) {
             offset = 0;
         }
+        // Resuming is guarded by `If-Match: "<version>"`; a bumped version restarts the part.
         let mut resp = self.media_get(id, offset, etag.as_deref())?;
         if resp.status().as_u16() == 403 {
             return Err(ProviderError::NotDownloadable);
+        }
+        if offset > 0 {
+            eprintln!(
+                "resume: {} has {offset} bytes, asking Range: bytes={offset}- with If-Match: {} (status {})",
+                part.display(),
+                etag.as_deref().unwrap_or("-"),
+                resp.status().as_u16()
+            );
         }
         if offset > 0 && resp.status().as_u16() != 206 {
             // 200 = range ignored, 412/416 = part no longer matches: start the part over.
@@ -168,7 +177,10 @@ impl DriveClient {
         let mut offset = match session {
             Some(_) => match self.probe(&uri, total)? {
                 Probe::Done(f) => return Ok(ItemId(f.id)),
-                Probe::Offset(n) => n,
+                Probe::Offset(n) => {
+                    eprintln!("resume: session already has {n} of {total} bytes (308 offset probe)");
+                    n
+                }
             },
             None => 0,
         };
@@ -330,19 +342,24 @@ impl DriveClient {
         }
     }
 
-    fn media_meta(&self, id: &ItemId) -> Result<(Option<u64>, Option<String>), ProviderError> {
+    fn media_version(&self, id: &ItemId) -> Result<(Option<u64>, Option<String>), ProviderError> {
         let resp = self
             .http
             .get(format!("{API}/files/{}", id.0))
             .bearer_auth(&self.access_token)
-            .query(&[("fields", "id,size")])
+            .query(&[("fields", "id,size,version")])
             .send()
             .map_err(|e| ProviderError::Network(e.to_string()))?;
         let resp = check_status(resp)?;
-        let etag = resp.headers().get(ETAG).and_then(|v| v.to_str().ok()).map(str::to_string);
         let dto: DriveFile =
             resp.json().map_err(|e| ProviderError::Backend { status: None, message: e.to_string() })?;
-        Ok((dto.size.and_then(|s| s.parse().ok()), etag))
+        Ok((dto.size.and_then(|s| s.parse().ok()), dto.version))
+    }
+
+    /// Size + revision validator in one metadata call (used by `download`).
+    fn media_meta(&self, id: &ItemId) -> Result<(Option<u64>, Option<String>), ProviderError> {
+        let (size, version) = self.media_version(id)?;
+        Ok((size, version.map(|v| format!("\"{v}\""))))
     }
 
     fn media_get(&self, id: &ItemId, offset: u64, etag: Option<&str>) -> Result<Response, ProviderError> {

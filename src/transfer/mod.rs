@@ -103,23 +103,24 @@ fn run_download(store: &Store, provider: &dyn Provider, job: &crate::store::Tran
 /// Runs every queued/running job, `MAX_ACTIVE` at a time; returns how many failed.
 pub fn run_pending(store: &Arc<Store>, provider: &Arc<dyn Provider>) -> Result<usize, String> {
     let sem = Arc::new(Semaphore::new(MAX_ACTIVE));
-    let mut spawned: Vec<String> = Vec::new();
+    // Snapshot first: `next_unfinished` keeps returning the same row while it stays queued.
+    let pending: Vec<String> = store
+        .list()?
+        .into_iter()
+        .filter(|t| matches!(t.state, State::Queued | State::Running))
+        .map(|t| t.id)
+        .collect();
+    if pending.is_empty() {
+        println!("no pending transfers");
+        return Ok(0);
+    }
     let mut handles = Vec::new();
-    // `next_unfinished` keeps returning the oldest row, so the first already-spawned id means
-    // every remaining job is in flight.
-    while let Some(job) = store.next_unfinished()? {
-        if spawned.contains(&job.id) {
-            break;
-        }
-        spawned.push(job.id.clone());
+    for id in pending {
         let (store, provider, sem) = (Arc::clone(store), Arc::clone(provider), Arc::clone(&sem));
         handles.push(std::thread::spawn(move || {
             let _permit = sem.acquire();
-            run_job(&store, provider.as_ref(), &job.id).map_err(|e| format!("{}: {e}", job.id))
+            run_job(&store, provider.as_ref(), &id).map_err(|e| format!("{id}: {e}"))
         }));
-    }
-    if spawned.is_empty() {
-        println!("no pending transfers");
     }
     let mut failed = 0;
     for h in handles {

@@ -67,12 +67,12 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             _ => Err("usage: osdrive upload <LOCAL_PATH> [PARENT_ID] [--queue]".into()),
         },
         "transfers" => match pos.get(1).map(|s| s.as_str()) {
-            Some("list") => cmd_transfers_list(),
+            Some("list") => cmd_transfers_list(args),
             Some("resume") => match pos.get(2) {
-                Some(id) => cmd_transfers_run(&store, Some(id)),
+                Some(id) => cmd_transfers_run(&store, Some(id), args),
                 None => Err("usage: osdrive transfers resume <ID>".into()),
             },
-            Some("run") => cmd_transfers_run(&store, None),
+            Some("run") => cmd_transfers_run(&store, None, args),
             Some(other) => Err(format!("unknown transfers command `{other}` (try list|resume|run)")),
             None => Err("usage: osdrive transfers <list|resume <ID>|run>".into()),
         },
@@ -154,8 +154,8 @@ fn cmd_upload(
     crate::transfer::run_job(&store, provider.as_ref(), &id)
 }
 
-fn cmd_transfers_list() -> Result<(), String> {
-    let store = crate::store::Store::open_default()?;
+fn cmd_transfers_list(args: &[String]) -> Result<(), String> {
+    let store = open_store(args)?;
     let rows = store.list()?;
     if rows.is_empty() {
         println!("no transfers ({})", store.path().display());
@@ -191,8 +191,8 @@ fn cmd_transfers_list() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_transfers_run(tokens: &TokenStore, id: Option<&str>) -> Result<(), String> {
-    let store = std::sync::Arc::new(crate::store::Store::open_default()?);
+fn cmd_transfers_run(tokens: &TokenStore, id: Option<&str>, args: &[String]) -> Result<(), String> {
+    let store = std::sync::Arc::new(open_store(args)?);
     let provider: std::sync::Arc<dyn crate::provider::Provider> = active(tokens.clone())?.into();
     match id {
         Some(id) => crate::transfer::run_job(&store, provider.as_ref(), id),
