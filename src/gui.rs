@@ -1,17 +1,20 @@
-//! Optional GPUI shell behind `--gui`. P0 kept its smoke window; P1 does not depend on it.
-use gpui::*;
+//! The GPUI window behind `--gui`: Skykeep's iCloud Drive shell (`.dx` layout) in gpui.
+//! Mirrors `Skykeep/src/screens/DriveView.tsx`; tokens in `theme`.
 
-struct Root;
+mod theme;
+mod ui;
 
-impl Render for Root {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().child("osdrive — P1 browse/download via CLI (list, download, auth login)")
-    }
-}
+use std::process::ExitCode;
 
-pub fn run() {
-    Application::new().run(|cx: &mut App| {
-        cx.open_window(WindowOptions::default(), |_window, cx| cx.new(|_| Root))
-            .expect("failed to open window");
+/// Headless: no display, no window — `docs/PROOF.md`'s message, exit 1, no panic.
+pub fn run() -> ExitCode {
+    let has_display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|k| {
+        std::env::var_os(k).is_some_and(|v| !v.is_empty())
     });
+    if !has_display {
+        eprintln!("osdrive: could not open a window: neither DISPLAY nor WAYLAND_DISPLAY is set. You can run in headless mode");
+        eprintln!("osdrive: a Wayland/X11 session with a Vulkan driver is required for the GUI.");
+        return ExitCode::FAILURE;
+    }
+    ui::open()
 }

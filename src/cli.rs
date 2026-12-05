@@ -15,8 +15,7 @@ pub fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--gui") {
-        crate::gui::run();
-        return ExitCode::SUCCESS;
+        return crate::gui::run();
     }
     // `--help` is a flag, so dispatch() would see no positionals; answer it here, exit 0.
     if args.iter().any(|a| a == "--help" || a == "-h") {
