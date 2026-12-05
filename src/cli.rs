@@ -1,7 +1,7 @@
 //! Headless CLI (plan exit criterion: testable without a display). The GPUI window is opt-in
 //! via `--gui` and shares the same provider/auth code paths.
 
-use crate::auth::{google_client_config, oauth_pkce, TokenStore};
+use crate::auth::{google_client_config, mirror_client_to_keyring, oauth_pkce, TokenStore};
 use crate::backends::active;
 use crate::provider::ProviderError;
 use std::path::PathBuf;
@@ -416,6 +416,10 @@ fn cmd_login(store: &TokenStore) -> Result<(), String> {
         tokens.account = tokens.account.or_else(|| existing.as_ref().and_then(|t| t.account.clone()));
         tokens.scope = tokens.scope.or_else(|| existing.as_ref().and_then(|t| t.scope.clone()));
         store.save(&tokens)?;
+        // Keep the client JSON in the keyring too: `list`/`browse`/`search` run
+        // later, often from a different cwd, and used to die on "No such file or
+        // directory" when the JSON had been a temp file.
+        mirror_client_to_keyring();
         println!(
             "refreshed token via {} (account: {}, scope present: {})",
             store.describe(),
@@ -428,6 +432,7 @@ fn cmd_login(store: &TokenStore) -> Result<(), String> {
     // Interactive PKCE loopback login (needs a browser; desktop path).
     let tokens = oauth_pkce::login(&cfg)?;
     store.save(&tokens)?;
+    mirror_client_to_keyring();
     println!(
         "signed in ({}; scope: {})",
         store.describe(),

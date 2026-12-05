@@ -5,6 +5,25 @@ use std::path::{Path, PathBuf};
 
 pub const KEYRING_SERVICE: &str = "osdrive";
 pub const KEYRING_USER: &str = "gdrive";
+/// Second entry in the same service: the OAuth client JSON, mirrored at login so
+/// later commands do not need the file on disk.
+pub const KEYRING_USER_CLIENT: &str = "gdrive-client";
+
+/// Best effort: returns `false` when the host has no Secret Service.
+pub fn save_client_json(raw: &str) -> bool {
+    match keyring_entry_for(KEYRING_USER_CLIENT) {
+        Ok(e) => e.set_password(raw).is_ok(),
+        Err(_) => false,
+    }
+}
+
+pub fn load_client_json() -> Option<String> {
+    keyring_entry_for(KEYRING_USER_CLIENT)
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Tokens {

@@ -8,7 +8,10 @@ pub use token_store::{TokenStore, Tokens};
 
 /// Client credentials are READ AT RUNTIME only:
 ///   1. `$OSDRIVE_GOOGLE_CLIENT` (path to JSON), else
-///   2. `~/.config/osdrive/google.json`
+///   2. `~/.config/osdrive/google.json`, else
+///   3. the copy `auth login` mirrored into the OS keyring (so `list`/`browse`/
+///      `search` keep working after the JSON file is gone — e.g. a `./google.com`
+///      in a temp dir that has since been deleted).
 /// Keys: `client_id`, `client_secret`, `token_uri`, `scope` (string or array), `account`.
 /// Never hardcoded, never committed.
 pub fn google_client_config() -> Result<ClientConfig, String> {
@@ -19,7 +22,33 @@ pub fn google_client_config() -> Result<ClientConfig, String> {
         Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
         _ => home_dir()?.join(".config/osdrive/google.json"),
     };
+    if !path.exists() {
+        if let Some(raw) = token_store::load_client_json() {
+            return parse_client_raw(&raw, "OS keyring (mirrored by `auth login`)");
+        }
+    }
     google_client_config_from(&path)
+}
+
+/// Mirrors the resolved client JSON into the keyring. Best effort: a host without
+/// Secret Service simply keeps needing the file.
+pub fn mirror_client_to_keyring() {
+    let raw = match CLIENT_OVERRIDE.get() {
+        Some(p) => std::fs::read_to_string(p).ok(),
+        None => {
+            let path = match std::env::var_os("OSDRIVE_GOOGLE_CLIENT") {
+                Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
+                _ => match home_dir() {
+                    Ok(h) => h.join(".config/osdrive/google.json"),
+                    Err(_) => return,
+                },
+            };
+            std::fs::read_to_string(path).ok()
+        }
+    };
+    if let Some(raw) = raw {
+        let _ = token_store::save_client_json(&raw);
+    }
 }
 
 /// Set once from the CLI (`--client-secret <path>`) so every later call —
@@ -36,14 +65,18 @@ pub fn set_client_override(path: std::path::PathBuf) {
 pub fn google_client_config_from(path: &std::path::Path) -> Result<ClientConfig, String> {
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("read client credentials {}: {e}", path.display()))?;
+    parse_client_raw(&raw, &path.display().to_string())
+}
+
+fn parse_client_raw(raw: &str, label: &str) -> Result<ClientConfig, String> {
     let v: serde_json::Value =
-        serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+        serde_json::from_str(raw).map_err(|e| format!("parse {label}: {e}"))?;
     let get = |k: &str| -> Result<String, String> {
         v.get(k)
             .and_then(|x| x.as_str())
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
-            .ok_or_else(|| format!("{}: missing key `{k}`", path.display()))
+            .ok_or_else(|| format!("{label}: missing key `{k}`"))
     };
     let scope = match v.get("scope") {
         Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
@@ -54,11 +87,11 @@ pub fn google_client_config_from(path: &std::path::Path) -> Result<ClientConfig,
                 .collect::<Vec<_>>()
                 .join(" ");
             if joined.is_empty() {
-                return Err(format!("{}: key `scope` is an empty array", path.display()));
+                return Err(format!("{label}: key `scope` is an empty array"));
             }
             joined
         }
-        _ => return Err(format!("{}: missing key `scope` (needs drive)", path.display())),
+        _ => return Err(format!("{label}: missing key `scope` (needs drive)")),
     };
     Ok(ClientConfig {
         client_id: get("client_id")?,
@@ -111,5 +144,18 @@ mod scope_tests {
             expand_scopes("  drive  drive.file  "),
             "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.file"
         );
+    }
+}
+
+#[cfg(test)]
+mod keyring_fallback_tests {
+    use super::parse_client_raw;
+
+    #[test]
+    fn parses_mirrored_keyring_json() {
+        let raw = r#"{"client_id":"cid","client_secret":"sec","scope":"drive"}"#;
+        let cfg = parse_client_raw(raw, "OS keyring").unwrap();
+        assert_eq!(cfg.client_id, "cid");
+        assert_eq!(cfg.scope, "https://www.googleapis.com/auth/drive");
     }
 }

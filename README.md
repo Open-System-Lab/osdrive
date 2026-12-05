@@ -85,6 +85,10 @@ short name with `400 invalid_scope`:
 Short names (`drive`, `drive.readonly`, `drive.file`) are expanded for you, so a
 hand-written file keeps working; only the `scope` value changes.
 
+`auth login` also mirrors that client JSON into the OS keyring, so a later
+`osdrive list` / `browse` / `search` works from any directory even if the JSON file
+itself is gone (a `./google.com` in a temp dir, for example).
+
 `--client-secret` (alias `--client-file`) or `$OSDRIVE_GOOGLE_CLIENT` says where the
 OAuth **client** JSON lives; `--token-file` says where the **tokens** live. Neither is
 required to be the default `~/.config/osdrive/google.json` — that path is only a fallback.
