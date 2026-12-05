@@ -90,8 +90,8 @@ Requirements: stable Rust, a Wayland or X11 session, a Vulkan-capable driver.
 | phase | state |
 |---|---|
 | P0 skeleton + GPUI window | in progress (Paperclip OPE-16) |
-| P1 Drive read-only browse/download | not started |
-| P2 upload + transfer queue | not started |
+| P1 Drive read-only browse/download | done |
+| P2 upload + transfer queue | in progress |
 | P3 search + local index | not started |
 | P4 second backend | not started |
 
