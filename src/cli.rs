@@ -41,6 +41,14 @@ fn dispatch(args: &[String]) -> Result<(), String> {
     if let Some(p) = flag_value(args, "--client-secret").or_else(|| flag_value(args, "--client-file")) {
         crate::auth::set_client_override(PathBuf::from(p));
     }
+    // Backend selector + WebDAV input: `--config <path>` (else $OSDRIVE_CONFIG / XDG) and
+    // `--cred-file <path>` (explicit headless creds, mirroring --token-file).
+    if let Some(p) = flag_value(args, "--config") {
+        crate::config::set_path_override(p);
+    }
+    if let Some(p) = flag_value(args, "--cred-file") {
+        crate::config::set_cred_override(p);
+    }
     // Positionals only: drop flags and the values that belong to them.
     let pos: Vec<&String> = {
         let mut out = Vec::new();
@@ -55,6 +63,10 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 continue;
             }
             if a == "--client-secret" || a == "--client-file" {
+                skip_next = true;
+                continue;
+            }
+            if a == "--config" || a == "--cred-file" {
                 skip_next = true;
                 continue;
             }
@@ -96,9 +108,11 @@ fn dispatch(args: &[String]) -> Result<(), String> {
         },
         "auth" => match pos.get(1).map(|s| s.as_str()) {
             Some("login") => cmd_login(&store),
-            Some(other) => Err(format!("unknown auth command `{other}` (try `auth login`)")),
-            None => Err("usage: osdrive auth login [--token-file <path>]".into()),
+            Some("webdav") => cmd_auth_webdav(pos.get(2).map(|s| s.as_str())),
+            Some(other) => Err(format!("unknown auth command `{other}` (try `auth login`|`auth webdav`)")),
+            None => Err("usage: osdrive auth <login|webdav> [--token-file <path>]".into()),
         },
+        "backend" => cmd_backend(pos.get(1).map(|s| s.as_str()), pos.get(2).map(|s| s.as_str())),
         "sync" => cmd_sync(args),
         "search" => match pos.get(1..) {
             Some(rest) if !rest.is_empty() => cmd_search(rest, args),
@@ -422,6 +436,55 @@ fn cmd_login(store: &TokenStore) -> Result<(), String> {
     Ok(())
 }
 
+/// Minimal backend selector (plan §P4 step 2). No args: show; with a name: persist.
+fn cmd_backend(name: Option<&str>, url: Option<&str>) -> Result<(), String> {
+    let mut cfg = crate::config::load()?;
+    let Some(name) = name else {
+        println!(
+            "backend: {} (config: {})\nwebdav.url: {}",
+            cfg.backend.as_str(),
+            crate::config::path().display(),
+            if cfg.webdav.url.is_empty() { "-" } else { &cfg.webdav.url }
+        );
+        return Ok(());
+    };
+    cfg.backend = match name {
+        "gdrive" => crate::config::Backend::Gdrive,
+        "webdav" => crate::config::Backend::Webdav,
+        other => return Err(format!("unknown backend `{other}` (try gdrive|webdav)")),
+    };
+    if let Some(url) = url {
+        cfg.webdav.url = url.to_string();
+    }
+    crate::config::save(&cfg)?;
+    println!(
+        "backend -> {} (config: {})",
+        cfg.backend.as_str(),
+        crate::config::path().display()
+    );
+    Ok(())
+}
+
+/// Stores WebDAV creds in the keyring. Reads `--cred-file <path>` JSON; the file stays the
+/// headless source of truth if the keyring is unavailable.
+fn cmd_auth_webdav(url: Option<&str>) -> Result<(), String> {
+    let cfg = crate::config::load()?;
+    let url = url.map(|s| s.to_string()).unwrap_or(cfg.webdav.url.clone());
+    if url.is_empty() {
+        return Err("usage: osdrive auth webdav <URL> --cred-file <path>".into());
+    }
+    let Some(path) = crate::config::cred_override() else {
+        return Err("auth webdav needs --cred-file <path> (JSON: auth/username/password or auth/token)".into());
+    };
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("read cred file {}: {e}", path.display()))?;
+    let creds: crate::backends::webdav::creds::Creds =
+        serde_json::from_str(&raw).map_err(|e| format!("parse cred file: {e}"))?;
+    crate::backends::webdav::creds::save(&url, &creds)?;
+    println!("stored WebDAV credentials for {url} in the OS keyring");
+    Ok(())
+}
+
 fn fmt_err(e: ProviderError) -> String {
     e.to_string()
 }
@@ -457,5 +520,13 @@ fn print_usage() {
          \x20 osdrive sync [--db <path>]                 poll_changes delta into the cache\n\
          \x20 osdrive search <QUERY> [--db <path>]      local FTS5 + remote merge\n\
          \x20 osdrive rm <FILE_ID> [--permanent] [--db <path>]"
+    );
+    println!();
+    println!(
+        "P4 (WebDAV backend + selector):\n\
+         \x20 osdrive backend [gdrive|webdav] [URL] [--config <path>]   select + persist backend\n\
+         \x20 osdrive auth webdav [URL] --cred-file <path>             store WebDAV creds in keyring\n\
+         \x20 [--config <path>]   config.toml (else $OSDRIVE_CONFIG, else ~/.config/osdrive/config.toml)\n\
+         \x20 [--cred-file <path>] explicit WebDAV credential JSON (headless; never implicit plaintext)"
     );
 }
