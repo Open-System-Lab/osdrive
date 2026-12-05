@@ -143,7 +143,12 @@ impl TokenStore {
 }
 
 fn keyring_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("keyring open: {e}"))
+    keyring_entry_for(KEYRING_USER)
+}
+
+/// Per-account keyring entry (e.g. `webdav:<url>`), service stays [`KEYRING_SERVICE`].
+pub fn keyring_entry_for(user: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| format!("keyring open: {e}"))
 }
 
 /// Writes atomically with mode 0600.

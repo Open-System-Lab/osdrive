@@ -1,4 +1,5 @@
 pub mod gdrive;
+pub mod webdav;
 
 use crate::auth::TokenStore;
 use crate::provider::Provider;
