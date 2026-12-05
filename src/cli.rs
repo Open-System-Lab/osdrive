@@ -45,7 +45,7 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 skip_next = false;
                 continue;
             }
-            if a == "--token-file" {
+            if a == "--token-file" || a == "--db" {
                 skip_next = true;
                 continue;
             }
@@ -71,8 +71,22 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "list" => cmd_list(&store, pos.get(1).map(|s| s.as_str())),
+        "upload" => match pos.get(1..).unwrap_or(&[]) {
+            [local, rest @ ..] => cmd_upload(&store, local, rest.first().map(|s| s.as_str()), args),
+            _ => Err("usage: osdrive upload <LOCAL_PATH> [PARENT_ID] [--queue]".into()),
+        },
+        "transfers" => match pos.get(1).map(|s| s.as_str()) {
+            Some("list") => cmd_transfers_list(args),
+            Some("resume") => match pos.get(2) {
+                Some(id) => cmd_transfers_run(&store, Some(id), args),
+                None => Err("usage: osdrive transfers resume <ID>".into()),
+            },
+            Some("run") => cmd_transfers_run(&store, None, args),
+            Some(other) => Err(format!("unknown transfers command `{other}` (try list|resume|run)")),
+            None => Err("usage: osdrive transfers <list|resume <ID>|run>".into()),
+        },
         "download" => match pos.get(1..).unwrap_or(&[]) {
-            [file_id, dest] => cmd_download(&store, file_id, dest),
+            [file_id, dest] => cmd_download(&store, file_id, dest, args),
             _ => Err("usage: osdrive download <FILE_ID> <DEST>".into()),
         },
         "auth" => match pos.get(1).map(|s| s.as_str()) {
@@ -105,9 +119,10 @@ fn cmd_list(store: &TokenStore, folder: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_download(store: &TokenStore, file_id: &str, dest: &str) -> Result<(), String> {
+fn cmd_download(store: &TokenStore, file_id: &str, dest: &str, args: &[String]) -> Result<(), String> {
     let provider = active(store.clone())?;
-    let meta = provider.get(&crate::provider::ItemId(file_id.to_string())).map_err(fmt_err)?;
+    let id = crate::provider::ItemId(file_id.to_string());
+    let meta = provider.get(&id).map_err(fmt_err)?;
     if meta.is_cloud_native || !meta.capabilities.can_download {
         return Err(format!(
             "{} is a cloud-native document ({}); it cannot be downloaded raw",
@@ -115,12 +130,96 @@ fn cmd_download(store: &TokenStore, file_id: &str, dest: &str) -> Result<(), Str
             meta.mime_type.as_deref().unwrap_or("unknown type")
         ));
     }
-    let dest = PathBuf::from(dest);
-    let n = provider
-        .download(&crate::provider::ItemId(file_id.to_string()), &dest)
-        .map_err(fmt_err)?;
-    println!("downloaded {} -> {} ({n} bytes)", meta.name, dest.display());
+    println!("downloading {} ({})", meta.name, meta.size.map(|s| s.to_string()).unwrap_or_else(|| "size unknown".into()));
+    // Recorded so an interrupted download is resumable through `transfers resume <id>`.
+    let db = open_store(args)?;
+    let job = db.create(crate::store::Kind::Download, file_id, dest, meta.size)?;
+    crate::transfer::run_job(&db, provider.as_ref(), &job)
+}
+
+fn cmd_upload(
+    tokens: &TokenStore,
+    local: &str,
+    parent: Option<&str>,
+    args: &[String],
+) -> Result<(), String> {
+    let store = open_store(args)?;
+    let parent = parent.unwrap_or("root");
+    let path = PathBuf::from(local);
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("stat {}: {e}", path.display()))?
+        .len();
+    let id = store.create(
+        crate::store::Kind::Upload,
+        &path.to_string_lossy(),
+        parent,
+        Some(size),
+    )?;
+    println!("queued upload {id}: {} -> {parent} ({size} bytes)", path.display());
+    if args.iter().any(|a| a == "--queue") {
+        return Ok(());
+    }
+    let provider = active(tokens.clone())?;
+    crate::transfer::run_job(&store, provider.as_ref(), &id)
+}
+
+fn cmd_transfers_list(args: &[String]) -> Result<(), String> {
+    let store = open_store(args)?;
+    let rows = store.list()?;
+    if rows.is_empty() {
+        println!("no transfers ({})", store.path().display());
+        return Ok(());
+    }
+    println!(
+        "{:<32} {:<8} {:<9} {:>13}  {:<28} {}",
+        "ID", "KIND", "STATE", "BYTES", "SOURCE", "DEST"
+    );
+    for t in &rows {
+        let bytes = match t.size {
+            Some(s) => format!("{}/{}", t.bytes_done, s),
+            None => t.bytes_done.to_string(),
+        };
+        println!(
+            "{:<32} {:<8} {:<9} {:>13}  {:<28} {}",
+            t.id,
+            t.kind.as_str(),
+            t.state.as_str(),
+            bytes,
+            t.source,
+            if t.dest.is_empty() { "-" } else { &t.dest }
+        );
+        if let Some(err) = &t.error {
+            println!("    error: {err}");
+        }
+        if let Some(tok) = &t.resume_token {
+            // Session URIs are bearer-ish; fingerprints only.
+            let shown: String = tok.chars().take(24).collect();
+            println!("    resume_token: {shown}… ({} chars)", tok.len());
+        }
+    }
     Ok(())
+}
+
+fn cmd_transfers_run(tokens: &TokenStore, id: Option<&str>, args: &[String]) -> Result<(), String> {
+    let store = std::sync::Arc::new(open_store(args)?);
+    let provider: std::sync::Arc<dyn crate::provider::Provider> = active(tokens.clone())?.into();
+    match id {
+        Some(id) => crate::transfer::run_job(&store, provider.as_ref(), id),
+        None => {
+            let failed = crate::transfer::run_pending(&store, &provider)?;
+            if failed > 0 {
+                return Err(format!("{failed} transfer(s) failed; see `osdrive transfers list`"));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn open_store(args: &[String]) -> Result<crate::store::Store, String> {
+    match flag_value(args, "--db") {
+        Some(path) => crate::store::Store::open(&path),
+        None => crate::store::Store::open_default(),
+    }
 }
 
 fn cmd_login(store: &TokenStore) -> Result<(), String> {
@@ -171,6 +270,8 @@ fn print_usage() {
          USAGE:\n\
          \x20 osdrive list [FOLDER_ID] [--token-file <path>]\n\
          \x20 osdrive download <FILE_ID> <DEST> [--token-file <path>]\n\
+         \x20 osdrive upload <LOCAL_PATH> [PARENT_ID] [--queue] [--token-file <path>]\n\
+         \x20 osdrive transfers <list|run|resume <ID>> [--db <path>]\n\
          \x20 osdrive auth login [--token-file <path>]\n\
          \x20 osdrive --gui                     (launch the GPUI window)\n\
          \n\

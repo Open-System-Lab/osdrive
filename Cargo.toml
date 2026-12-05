@@ -18,3 +18,4 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+rusqlite = { version = "0.37", features = ["bundled"] }

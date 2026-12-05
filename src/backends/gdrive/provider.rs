@@ -114,4 +114,22 @@ impl Provider for GoogleDriveProvider {
     fn download(&self, id: &ItemId, dest: &Path) -> Result<u64, ProviderError> {
         self.with_access_token()?.download(id, dest)
     }
+
+    fn upload(
+        &self,
+        local_path: &Path,
+        parent: Option<&ItemId>,
+    ) -> Result<ItemId, ProviderError> {
+        self.upload_resumable(local_path, parent, None, &mut |_, _| {})
+    }
+
+    fn upload_resumable(
+        &self,
+        local_path: &Path,
+        parent: Option<&ItemId>,
+        session: Option<&str>,
+        progress: &mut dyn FnMut(u64, &str),
+    ) -> Result<ItemId, ProviderError> {
+        self.with_access_token()?.upload_resumable(local_path, parent, session, progress)
+    }
 }

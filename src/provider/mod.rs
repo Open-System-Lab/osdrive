@@ -26,7 +26,24 @@ pub trait Provider: Send + Sync {
     fn get(&self, id: &ItemId) -> Result<RemoteFile, ProviderError>;
 
     /// Streams to `dest` and returns the number of bytes written.
+    /// Writes `dest.part` and resumes from its length via `Range` + `If-Match`.
     fn download(&self, id: &ItemId, dest: &Path) -> Result<u64, ProviderError>;
+
+    /// One-shot upload (plan §5): delegates to [`Provider::upload_resumable`] with no session.
+    fn upload(&self, local_path: &Path, parent: Option<&ItemId>) -> Result<ItemId, ProviderError> {
+        self.upload_resumable(local_path, parent, None, &mut |_, _| {})
+    }
+
+    /// Chunked resumable upload. `session` is a persisted session URI from an interrupted attempt;
+    /// `progress` is invoked after the session starts and after every chunk with
+    /// `(bytes_uploaded, session_uri)` so callers can checkpoint durably.
+    fn upload_resumable(
+        &self,
+        local_path: &Path,
+        parent: Option<&ItemId>,
+        session: Option<&str>,
+        progress: &mut dyn FnMut(u64, &str),
+    ) -> Result<ItemId, ProviderError>;
 }
 
 #[cfg(test)]

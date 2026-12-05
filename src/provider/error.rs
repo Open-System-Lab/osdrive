@@ -22,6 +22,6 @@ pub enum ProviderError {
 
 impl ProviderError {
     pub fn is_retryable(&self) -> bool {
-        matches!(self, Self::Network(_) | Self::Backend { status: Some(500..=599), .. })
+        matches!(self, Self::Network(_) | Self::Backend { status: Some(429 | 500..=599), .. })
     }
 }

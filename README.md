@@ -107,7 +107,7 @@ Requirements: stable Rust, a Wayland or X11 session, a Vulkan-capable driver.
 |---|---|
 | P0 skeleton + GPUI window | **merged** (v0.1.x) |
 | P1 Drive read-only browse/download | **merged + proven** (v0.2.0) |
-| P2 upload + transfer queue | in progress |
+| P2 upload + transfer queue | **done** (PR #4) — queue + resumable transfers, 18 tests |
 | P3 search + local index | not started |
 | P4 second backend | not started |
 

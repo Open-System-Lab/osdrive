@@ -27,3 +27,6 @@ rustc-ice-*.txt
 # Added by cargo
 
 /target
+
+# P2 evidence fixtures (blobs, scratch DB, logs) — never committed
+/evidence
