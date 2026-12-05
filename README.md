@@ -74,8 +74,9 @@ sudo apt-get install -y build-essential cmake clang lld pkg-config libssl-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libxkbfile-dev libwayland-dev \
   libx11-xcb-dev libxcb1-dev libxcursor-dev libxi-dev libxrandr-dev \
   libxinerama-dev libxext-dev libxfixes-dev libxrender-dev \
-  libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libseat-dev \
-  libgit2-dev libglib2.0-dev libva-dev libzstd-dev libsqlite3-dev
+  libgl1-mesa-dev libegl1-mesa-dev  libgbm-dev libseat-dev \
+  libgit2-dev libglib2.0-dev libva-dev libzstd-dev libsqlite3-dev \
+  libdbus-1-dev libsecret-1-dev
 
 cargo build --release
 ./target/release/osdrive            # headless: list | download <ID> <DEST> | auth login [--token-file <path>]; --gui for the window
