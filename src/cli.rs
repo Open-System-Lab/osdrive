@@ -9,6 +9,11 @@ use std::process::ExitCode;
 
 pub fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Answered before any flag parsing so it works on a headless box (CI, ssh).
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("osdrive {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if args.iter().any(|a| a == "--gui") {
         crate::gui::run();
         return ExitCode::SUCCESS;
