@@ -78,7 +78,7 @@ sudo apt-get install -y build-essential cmake clang lld pkg-config libssl-dev \
   libgit2-dev libglib2.0-dev libva-dev libzstd-dev libsqlite3-dev
 
 cargo build --release
-./target/release/osdrive
+./target/release/osdrive            # headless: list | download <ID> <DEST> | auth login [--token-file <path>]; --gui for the window
 ```
 
 Requirements: stable Rust, a Wayland or X11 session, a Vulkan-capable driver.

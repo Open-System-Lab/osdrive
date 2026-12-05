@@ -1,18 +1,9 @@
-use gpui::*;
+pub mod auth;
+pub mod backends;
+pub mod cli;
+pub mod gui;
+pub mod provider;
 
-struct Hello;
-
-impl Render for Hello {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().child("Hello, GPUI")
-    }
-}
-
-fn main() {
-    Application::new().run(|cx: &mut App| {
-        cx.open_window(WindowOptions::default(), |_window, cx| {
-            cx.new(|_| Hello)
-        })
-        .expect("failed to open window");
-    });
+fn main() -> std::process::ExitCode {
+    cli::run()
 }
