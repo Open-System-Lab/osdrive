@@ -28,9 +28,14 @@ pub fn run() -> ExitCode {
 }
 
 fn dispatch(args: &[String]) -> Result<(), String> {
-    // Minimal argv parsing: no clap — three subcommands, one global flag with a value.
+    // Minimal argv parsing: no clap — three subcommands, global flags with values.
     let token_file = flag_value(args, "--token-file");
     let store = TokenStore::from_opt_file(token_file.as_deref());
+    // `--client-secret <path>` / `--client-file <path>`: the OAuth client JSON lives
+    // wherever the user says, not only ~/.config/osdrive/google.json.
+    if let Some(p) = flag_value(args, "--client-secret").or_else(|| flag_value(args, "--client-file")) {
+        crate::auth::set_client_override(PathBuf::from(p));
+    }
     // Positionals only: drop flags and the values that belong to them.
     let pos: Vec<&String> = {
         let mut out = Vec::new();
@@ -41,6 +46,10 @@ fn dispatch(args: &[String]) -> Result<(), String> {
                 continue;
             }
             if a == "--token-file" || a == "--db" {
+                skip_next = true;
+                continue;
+            }
+            if a == "--client-secret" || a == "--client-file" {
                 skip_next = true;
                 continue;
             }
@@ -266,7 +275,9 @@ fn print_usage() {
          \x20 osdrive auth login [--token-file <path>]\n\
          \x20 osdrive --gui                     (launch the GPUI window)\n\
          \n\
-         Credentials: $OSDRIVE_GOOGLE_CLIENT or ~/.config/osdrive/google.json (read at runtime).\n\
+         Credentials: $OSDRIVE_GOOGLE_CLIENT, --client-secret <path>, or ~/.config/osdrive/google.json (read at runtime).\n\
+         --token-file <path>      where the access/refresh tokens live (JSON, mode 0600).\n\
+         --client-secret <path>   the OAuth client JSON (client_id/client_secret/token_uri/scope).\n\
          Token store: OS keyring by default; --token-file is explicit-only, 0600, no implicit fallback."
     );
 }

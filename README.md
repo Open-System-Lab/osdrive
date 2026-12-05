@@ -63,6 +63,21 @@ install -m 0755 "$TMP/osdrive" "$PREFIX/bin/osdrive"
 echo "installed $PREFIX/bin/osdrive"
 ```
 
+## Sign in
+
+```bash
+# first time: put the OAuth client JSON anywhere, then log in
+osdrive auth login --client-secret ~/Downloads/client_secret.json
+# tokens are stored in the OS keyring; on a headless box pass an explicit file
+osdrive auth login --client-secret ./client.json --token-file ~/.config/osdrive/token.json
+osdrive list
+osdrive download <FILE_ID> ~/Downloads/out.pdf
+```
+
+`--client-secret` (alias `--client-file`) or `$OSDRIVE_GOOGLE_CLIENT` says where the
+OAuth **client** JSON lives; `--token-file` says where the **tokens** live. Neither is
+required to be the default `~/.config/osdrive/google.json` — that path is only a fallback.
+
 ## Build from source
 
 GPUI needs the same native libraries Zed does (Wayland/X11, Vulkan, fontconfig,
@@ -74,8 +89,9 @@ sudo apt-get install -y build-essential cmake clang lld pkg-config libssl-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libxkbfile-dev libwayland-dev \
   libx11-xcb-dev libxcb1-dev libxcursor-dev libxi-dev libxrandr-dev \
   libxinerama-dev libxext-dev libxfixes-dev libxrender-dev \
-  libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libseat-dev \
-  libgit2-dev libglib2.0-dev libva-dev libzstd-dev libsqlite3-dev
+  libgl1-mesa-dev libegl1-mesa-dev  libgbm-dev libseat-dev \
+  libgit2-dev libglib2.0-dev libva-dev libzstd-dev libsqlite3-dev \
+  libdbus-1-dev libsecret-1-dev
 
 cargo build --release
 ./target/release/osdrive            # headless: list | download <ID> <DEST> | auth login [--token-file <path>]; --gui for the window
@@ -89,9 +105,9 @@ Requirements: stable Rust, a Wayland or X11 session, a Vulkan-capable driver.
 
 | phase | state |
 |---|---|
-| P0 skeleton + GPUI window | in progress (Paperclip OPE-16) |
-| P1 Drive read-only browse/download | done |
-| P2 upload + transfer queue | in progress |
+| P0 skeleton + GPUI window | **merged** (v0.1.x) |
+| P1 Drive read-only browse/download | **merged + proven** (v0.2.0) |
+| P2 upload + transfer queue | **done** (PR #4) — queue + resumable transfers, 18 tests |
 | P3 search + local index | not started |
 | P4 second backend | not started |
 

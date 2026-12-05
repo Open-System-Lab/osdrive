@@ -12,10 +12,28 @@ pub use token_store::{TokenStore, Tokens};
 /// Keys: `client_id`, `client_secret`, `token_uri`, `scope` (string or array), `account`.
 /// Never hardcoded, never committed.
 pub fn google_client_config() -> Result<ClientConfig, String> {
+    if let Some(p) = CLIENT_OVERRIDE.get() {
+        return google_client_config_from(p);
+    }
     let path = match std::env::var_os("OSDRIVE_GOOGLE_CLIENT") {
         Some(p) if !p.is_empty() => std::path::PathBuf::from(p),
         _ => home_dir()?.join(".config/osdrive/google.json"),
     };
+    google_client_config_from(&path)
+}
+
+/// Set once from the CLI (`--client-secret <path>`) so every later call —
+/// including the backend's own — reads the same explicit file.
+static CLIENT_OVERRIDE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_client_override(path: std::path::PathBuf) {
+    let _ = CLIENT_OVERRIDE.set(path);
+}
+
+/// Same as [`google_client_config`] but for an explicit file — used by
+/// `osdrive --client-secret <path>` so the tool runs on a machine that does not
+/// have `~/.config/osdrive/google.json` (a second box, CI, a teammate).
+pub fn google_client_config_from(path: &std::path::Path) -> Result<ClientConfig, String> {
     let raw = std::fs::read_to_string(&path)
         .map_err(|e| format!("read client credentials {}: {e}", path.display()))?;
     let v: serde_json::Value =
