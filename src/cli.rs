@@ -18,6 +18,11 @@ pub fn run() -> ExitCode {
         crate::gui::run();
         return ExitCode::SUCCESS;
     }
+    // `--help` is a flag, so dispatch() would see no positionals; answer it here, exit 0.
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
     match dispatch(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -94,6 +99,15 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             Some(other) => Err(format!("unknown auth command `{other}` (try `auth login`)")),
             None => Err("usage: osdrive auth login [--token-file <path>]".into()),
         },
+        "sync" => cmd_sync(args),
+        "search" => match pos.get(1..) {
+            Some(rest) if !rest.is_empty() => cmd_search(rest, args),
+            _ => Err("usage: osdrive search <QUERY>".into()),
+        },
+        "browse" => cmd_browse(pos.get(1).map(|s| s.as_str()), args),
+        "rm" | "delete" => {
+            cmd_rm(pos.get(1).map(|s| s.as_str()), flag_present(args, "--permanent"), args)
+        }
         other => Err(format!("unknown command `{other}` (try --help)")),
     }
 }
@@ -215,6 +229,162 @@ fn cmd_transfers_run(tokens: &TokenStore, id: Option<&str>, args: &[String]) -> 
     }
 }
 
+// --- P3: local index, delta sync, search (plan §7) ---
+
+/// Stable per-provider account key (`gdrive:default`); `accounts.id`, plan §7.
+fn account_id(provider: &dyn crate::provider::Provider) -> String {
+    format!("{}:default", provider.kind())
+}
+
+fn token_store(args: &[String]) -> crate::auth::TokenStore {
+    crate::auth::TokenStore::from_opt_file(flag_value(args, "--token-file").as_deref())
+}
+
+fn cmd_sync(args: &[String]) -> Result<(), String> {
+    let store = open_store(args)?;
+    let provider = active(token_store(args))?;
+    let account = account_id(provider.as_ref());
+    store.upsert_account(&account, provider.kind(), &provider.display_name())?;
+
+    let Some(cursor) = store.sync_cursor(&account)? else {
+        // First run: index the whole tree, then start from a fresh head cursor.
+        let n = walk(&store, provider.as_ref(), &account, None, 0)?;
+        let head = provider.poll_changes(None).map_err(fmt_err)?;
+        store.set_sync_cursor(&account, Some(&head.next_cursor))?;
+        println!("synced: indexed {n} items; cursor -> {}", head.next_cursor);
+        return Ok(());
+    };
+
+    let page = provider.poll_changes(Some(&cursor)).map_err(fmt_err)?;
+    let (ups, rem, reset) = store.apply_changes(&account, &page.changes)?;
+    if reset {
+        // Cursor expired (plan §2.1): full re-list, then a fresh head cursor.
+        store.clear_items(&account)?;
+        let n = walk(&store, provider.as_ref(), &account, None, 0)?;
+        let head = provider.poll_changes(None).map_err(fmt_err)?;
+        store.set_sync_cursor(&account, Some(&head.next_cursor))?;
+        println!("reset: cursor expired; re-indexed {n} items; cursor -> {}", head.next_cursor);
+        return Ok(());
+    }
+    store.set_sync_cursor(&account, Some(&page.next_cursor))?;
+    println!("synced: {ups} upserted, {rem} removed; cursor -> {}", page.next_cursor);
+    Ok(())
+}
+
+/// Full recursive list into `items`. Depth-capped: Drive shortcuts can cycle.
+fn walk(
+    store: &crate::store::Store,
+    provider: &dyn crate::provider::Provider,
+    account: &str,
+    parent: Option<crate::provider::ItemId>,
+    depth: usize,
+) -> Result<usize, String> {
+    if depth > 32 {
+        return Err("folder depth exceeds 32; aborting full index".into());
+    }
+    let items = provider.list(parent.as_ref()).map_err(fmt_err)?;
+    store.upsert_items(account, &items)?;
+    let mut n = items.len();
+    for it in &items {
+        if it.kind == crate::provider::ItemKind::Folder && !it.trashed {
+            n += walk(store, provider, account, Some(it.id.clone()), depth + 1)?;
+        }
+    }
+    Ok(n)
+}
+
+/// Cache-first render + remote reconcile for one folder (acceptance: cached <50 ms).
+fn cmd_browse(folder: Option<&str>, args: &[String]) -> Result<(), String> {
+    let store = open_store(args)?;
+    let provider = active(token_store(args))?;
+    let account = account_id(provider.as_ref());
+    store.upsert_account(&account, provider.kind(), &provider.display_name())?;
+
+    let t0 = std::time::Instant::now();
+    let cached = store.list_items(&account, folder)?;
+    let elapsed = t0.elapsed();
+    println!(
+        "[cache] {} item(s) in {} rendered in {elapsed:?} ({})",
+        cached.len(),
+        folder.unwrap_or("root"),
+        store.path().display()
+    );
+    for it in &cached {
+        print_row(&it.item_id, &it.name, &it.kind, it.size);
+    }
+
+    // Reconcile with `list` and refresh the cache.
+    let parent = folder.map(|f| crate::provider::ItemId(f.to_string()));
+    let remote = provider.list(parent.as_ref()).map_err(fmt_err)?;
+    store.upsert_items(&account, &remote)?;
+    println!("[remote] {} item(s) reconciled in {:?}", remote.len(), t0.elapsed());
+    Ok(())
+}
+
+/// Local FTS5 hit, then remote `Provider::search` merged in and cached.
+fn cmd_search(terms: &[&String], args: &[String]) -> Result<(), String> {
+    let query = terms.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+    let store = open_store(args)?;
+    let provider = active(token_store(args))?;
+    let account = account_id(provider.as_ref());
+    store.upsert_account(&account, provider.kind(), &provider.display_name())?;
+
+    let local = store.search(&account, &query, 100)?;
+    println!("[local] {} hit(s) in the index ({})", local.len(), store.path().display());
+
+    let remote = provider.search(&query).map_err(fmt_err)?;
+    store.upsert_items(&account, &remote)?;
+    println!("[remote] {} hit(s) merged from {}", remote.len(), provider.display_name());
+
+    let local_ids: std::collections::HashSet<&str> =
+        local.iter().map(|i| i.item_id.as_str()).collect();
+    let mut total = 0usize;
+    for it in &local {
+        total += 1;
+        print_row(&it.item_id, &it.name, &it.kind, it.size);
+    }
+    for f in &remote {
+        if local_ids.contains(f.id.0.as_str()) {
+            continue;
+        }
+        total += 1;
+        let kind = match f.kind {
+            crate::provider::ItemKind::Folder => "folder",
+            crate::provider::ItemKind::File => "file",
+        };
+        print_row(&f.id.0, &f.name, kind, f.size);
+    }
+    if total == 0 {
+        println!("no matches for `{query}`");
+    }
+    Ok(())
+}
+
+/// Trash (default) or permanently delete a remote item, then update the cache in place.
+fn cmd_rm(id: Option<&str>, permanent: bool, args: &[String]) -> Result<(), String> {
+    let Some(id) = id else {
+        return Err("usage: osdrive rm <FILE_ID> [--permanent]".into());
+    };
+    let store = open_store(args)?;
+    let provider = active(token_store(args))?;
+    let account = account_id(provider.as_ref());
+    provider
+        .delete(&crate::provider::ItemId(id.to_string()), permanent)
+        .map_err(fmt_err)?;
+    store.remove_item(&account, id)?;
+    println!("{} {id}; cache updated", if permanent { "deleted" } else { "trashed" });
+    Ok(())
+}
+
+fn print_row(id: &str, name: &str, kind: &str, size: Option<u64>) {
+    let size = size.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+    println!("{kind:<7} {size:>12}  {id:<36}  {name}");
+}
+
+fn flag_present(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
 fn open_store(args: &[String]) -> Result<crate::store::Store, String> {
     match flag_value(args, "--db") {
         Some(path) => crate::store::Store::open(&path),
@@ -279,5 +449,13 @@ fn print_usage() {
          --token-file <path>      where the access/refresh tokens live (JSON, mode 0600).\n\
          --client-secret <path>   the OAuth client JSON (client_id/client_secret/token_uri/scope).\n\
          Token store: OS keyring by default; --token-file is explicit-only, 0600, no implicit fallback."
+    );
+    println!();
+    println!(
+        "P3 (local index + search):\n\
+         \x20 osdrive browse [FOLDER_ID] [--db <path>]   cache-first render, then reconcile\n\
+         \x20 osdrive sync [--db <path>]                 poll_changes delta into the cache\n\
+         \x20 osdrive search <QUERY> [--db <path>]      local FTS5 + remote merge\n\
+         \x20 osdrive rm <FILE_ID> [--permanent] [--db <path>]"
     );
 }

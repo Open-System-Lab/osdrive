@@ -2,7 +2,7 @@
 use super::client::DriveClient;
 use crate::auth::oauth_pkce::{self, ClientConfig};
 use crate::auth::{google_client_config, TokenStore, Tokens};
-use crate::provider::{AuthStatus, ItemId, Provider, ProviderError, RemoteFile};
+use crate::provider::{AuthStatus, ChangePage, ItemId, Provider, ProviderError, RemoteFile};
 use reqwest::blocking::Client;
 use std::path::Path;
 use std::sync::Mutex;
@@ -109,6 +109,18 @@ impl Provider for GoogleDriveProvider {
 
     fn get(&self, id: &ItemId) -> Result<RemoteFile, ProviderError> {
         self.with_access_token()?.get_file(id)
+    }
+
+    fn search(&self, query: &str) -> Result<Vec<RemoteFile>, ProviderError> {
+        self.with_access_token()?.search(query)
+    }
+
+    fn poll_changes(&self, cursor: Option<&str>) -> Result<ChangePage, ProviderError> {
+        self.with_access_token()?.list_changes(cursor)
+    }
+
+    fn delete(&self, id: &ItemId, permanent: bool) -> Result<(), ProviderError> {
+        self.with_access_token()?.delete_file(id, permanent)
     }
 
     fn download(&self, id: &ItemId, dest: &Path) -> Result<u64, ProviderError> {

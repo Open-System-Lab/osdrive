@@ -24,6 +24,9 @@ pub struct DriveFile {
     pub sha256_checksum: Option<String>,
     pub md5_checksum: Option<String>,
     pub version: Option<String>,
+    /// `changes.list` marks deleted entries.
+    #[serde(default)]
+    pub removed: Option<bool>,
     pub capabilities: Option<DriveCapabilities>,
 }
 
