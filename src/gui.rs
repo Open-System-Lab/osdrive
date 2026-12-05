@@ -1,6 +1,7 @@
-//! The GPUI window behind `--gui`: Skykeep's iCloud Drive shell (`.dx` layout) in gpui.
-//! Mirrors `Skykeep/src/screens/DriveView.tsx`; tokens in `theme`.
+//! The GPUI window behind `--gui`: Skykeep's iCloud Drive shell (`.dx`) layout in gpui.
+//! Mirrors `Skykeep/src/screens/DriveView.tsx`; tokens in `theme`, navigation in `nav`.
 
+mod nav;
 mod theme;
 mod ui;
 
