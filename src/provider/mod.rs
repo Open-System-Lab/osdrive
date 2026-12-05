@@ -8,7 +8,7 @@ pub mod error;
 pub mod model;
 
 pub use error::ProviderError;
-pub use model::{AuthStatus, ContentHash, ItemCapabilities, ItemId, ItemKind, RemoteFile};
+pub use model::{AuthStatus, ChangeEvent, ChangePage, ContentHash, ItemCapabilities, ItemId, ItemKind, RemoteFile};
 
 use std::path::Path;
 
@@ -24,6 +24,21 @@ pub trait Provider: Send + Sync {
     fn list(&self, parent: Option<&ItemId>) -> Result<Vec<RemoteFile>, ProviderError>;
 
     fn get(&self, id: &ItemId) -> Result<RemoteFile, ProviderError>;
+
+    /// Server-side name search (Drive `q = name contains ...`); merged with local FTS results.
+    fn search(&self, _query: &str) -> Result<Vec<RemoteFile>, ProviderError> {
+        Err(ProviderError::InvalidInput(format!("{}: search not implemented", self.kind())))
+    }
+
+    /// Cursor-based delta poll (plan §2.1). `None` cursor starts from the current remote head.
+    fn poll_changes(&self, _cursor: Option<&str>) -> Result<ChangePage, ProviderError> {
+        Err(ProviderError::InvalidInput(format!("{}: poll_changes not implemented", self.kind())))
+    }
+
+    /// Trash (`permanent = false`) or hard-delete an item.
+    fn delete(&self, _id: &ItemId, _permanent: bool) -> Result<(), ProviderError> {
+        Err(ProviderError::InvalidInput(format!("{}: delete not implemented", self.kind())))
+    }
 
     /// Streams to `dest` and returns the number of bytes written.
     /// Writes `dest.part` and resumes from its length via `Range` + `If-Match`.
