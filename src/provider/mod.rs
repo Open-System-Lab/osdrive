@@ -1,0 +1,60 @@
+//! Provider boundary (plan §2). UI/CLI may import this module, never `backends` or `auth`.
+//!
+//! ponytail: methods are synchronous rather than `async_trait` boxes — the v1 CLI drives them from
+//! one thread and GPUI work is a background executor call. Upgrade path: add `async_trait` boxing
+//! when the transfer engine (P2) needs concurrent in-flight downloads.
+
+pub mod error;
+pub mod model;
+
+pub use error::ProviderError;
+pub use model::{AuthStatus, ContentHash, ItemCapabilities, ItemId, ItemKind, RemoteFile};
+
+use std::path::Path;
+
+pub trait Provider: Send + Sync {
+    /// Stable machine key for keychain/DB scoping (e.g. "gdrive").
+    fn kind(&self) -> &'static str;
+    /// Display label for the status bar (e.g. "Google Drive — alice@example.com").
+    fn display_name(&self) -> String;
+
+    fn auth_status(&self) -> AuthStatus;
+
+    /// Single-folder listing; `None` means the backend root.
+    fn list(&self, parent: Option<&ItemId>) -> Result<Vec<RemoteFile>, ProviderError>;
+
+    fn get(&self, id: &ItemId) -> Result<RemoteFile, ProviderError>;
+
+    /// Streams to `dest` and returns the number of bytes written.
+    fn download(&self, id: &ItemId, dest: &Path) -> Result<u64, ProviderError>;
+}
+
+#[cfg(test)]
+mod tests {
+    /// Guards the plan §1 boundary: no backend type leaks outside `backends/`.
+    #[test]
+    fn no_backend_type_outside_backends_dir() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Literals are split so this test file does not match itself.
+        let needles = [["Google", "Drive"].concat(), ["Drive", "File"].concat()];
+        let mut offenders = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read src tree") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    // `backends/` and `auth/` are host code, allowed to name Drive.
+                    if !path.ends_with("backends") && !path.ends_with("auth") {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                let src = std::fs::read_to_string(&path).unwrap_or_default();
+                if needles.iter().any(|n| src.contains(n.as_str())) {
+                    offenders.push(path.display().to_string());
+                }
+            }
+        }
+        assert!(offenders.is_empty(), "Drive types leaked outside backends/: {offenders:?}");
+    }
+}

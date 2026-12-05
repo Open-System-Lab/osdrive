@@ -1,7 +1,20 @@
 [package]
-name = "gpui-drive"
+name = "osdrive"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "osdrive"
+path = "src/main.rs"
+
 [dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["wayland"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
