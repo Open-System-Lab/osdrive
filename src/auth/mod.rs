@@ -64,13 +64,52 @@ pub fn google_client_config_from(path: &std::path::Path) -> Result<ClientConfig,
         client_id: get("client_id")?,
         client_secret: get("client_secret")?,
         token_uri: get("token_uri").unwrap_or_else(|_| oauth_pkce::DEFAULT_TOKEN_URI.to_string()),
-        scope,
+        scope: expand_scopes(&scope),
         account: v.get("account").and_then(|x| x.as_str()).map(|s| s.to_string()),
     })
+}
+
+/// Google rejects the short scope names ("drive") with 400 `invalid_scope` and
+/// wants the full URI. Accept the obvious short forms so a hand-written client
+/// file still works; anything else passes through untouched.
+fn expand_scopes(raw: &str) -> String {
+    const MAP: &[(&str, &str)] = &[
+        ("drive.readonly", "https://www.googleapis.com/auth/drive.readonly"),
+        ("drive", "https://www.googleapis.com/auth/drive"),
+        ("drive.file", "https://www.googleapis.com/auth/drive.file"),
+        ("drive.metadata.readonly", "https://www.googleapis.com/auth/drive.metadata.readonly"),
+        ("userinfo.email", "https://www.googleapis.com/auth/userinfo.email"),
+    ];
+    raw.split_whitespace()
+        .map(|tok| MAP.iter().find(|(k, _)| *k == tok).map(|(_, v)| *v).unwrap_or(tok))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn home_dir() -> Result<std::path::PathBuf, String> {
     std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .ok_or_else(|| "HOME is not set".to_string())
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::expand_scopes;
+
+    #[test]
+    fn short_names_become_full_uris() {
+        assert_eq!(expand_scopes("drive"), "https://www.googleapis.com/auth/drive");
+        assert_eq!(
+            expand_scopes("drive.readonly openid"),
+            "https://www.googleapis.com/auth/drive.readonly openid"
+        );
+        assert_eq!(
+            expand_scopes("https://www.googleapis.com/auth/drive"),
+            "https://www.googleapis.com/auth/drive"
+        );
+        assert_eq!(
+            expand_scopes("  drive  drive.file  "),
+            "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.file"
+        );
+    }
 }

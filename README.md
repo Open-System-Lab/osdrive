@@ -74,6 +74,17 @@ osdrive list
 osdrive download <FILE_ID> ~/Downloads/out.pdf
 ```
 
+The client file needs a `scope` key. Use the **full URI** — Google rejects the
+short name with `400 invalid_scope`:
+
+```json
+{ "client_id": "…", "client_secret": "…", "token_uri": "https://oauth2.googleapis.com/token",
+  "scope": "https://www.googleapis.com/auth/drive" }
+```
+
+Short names (`drive`, `drive.readonly`, `drive.file`) are expanded for you, so a
+hand-written file keeps working; only the `scope` value changes.
+
 `--client-secret` (alias `--client-file`) or `$OSDRIVE_GOOGLE_CLIENT` says where the
 OAuth **client** JSON lives; `--token-file` says where the **tokens** live. Neither is
 required to be the default `~/.config/osdrive/google.json` — that path is only a fallback.
