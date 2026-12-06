@@ -15,6 +15,12 @@ pub fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--gui") {
+        // The window runs before dispatch(), so the token file has to be picked up here —
+        // otherwise `osdrive --gui --token-file …` silently ignores the file and the
+        // window says "OS keyring unavailable" even when the tokens are on disk.
+        if let Some(p) = flag_value(&args, "--token-file") {
+            TokenStore::set_override(PathBuf::from(p));
+        }
         return crate::gui::run();
     }
     // `--help` is a flag, so dispatch() would see no positionals; answer it here, exit 0.

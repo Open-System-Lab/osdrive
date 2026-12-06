@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 pub const KEYRING_SERVICE: &str = "osdrive";
 pub const KEYRING_USER: &str = "gdrive";
+/// `--token-file` seen before flag dispatch (the `--gui` path) so the window uses it.
+static TOKEN_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// Second entry in the same service: the OAuth client JSON, mirrored at login so
 /// later commands do not need the file on disk.
 pub const KEYRING_USER_CLIENT: &str = "gdrive-client";
@@ -76,12 +78,22 @@ pub enum TokenStore {
 }
 
 impl TokenStore {
-    /// Keyring unless the operator passed an explicit file (headless boxes).
+    /// Keyring unless the operator passed an explicit file (headless boxes), or set
+    /// `--token-file` for a command that parses flags elsewhere (the window).
     pub fn from_opt_file(path: Option<&Path>) -> Self {
         match path {
             Some(p) => TokenStore::File(p.to_path_buf()),
-            None => TokenStore::Keyring,
+            None => match TOKEN_OVERRIDE.get() {
+                Some(p) => TokenStore::File(p.clone()),
+                None => TokenStore::Keyring,
+            },
         }
+    }
+
+    /// Set once from `--token-file` so `--gui` (which runs before flag dispatch) uses
+    /// the file the operator named instead of falling back to the OS keyring.
+    pub fn set_override(path: PathBuf) {
+        let _ = TOKEN_OVERRIDE.set(path);
     }
 
     pub fn describe(&self) -> String {
